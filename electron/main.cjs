@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { prepareWindowPresentation } = require('./window-presentation.cjs');
 
 process.env.ANTRIAN_DATA_DIR = app.getPath('userData');
 
@@ -23,6 +24,8 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
+    show: false,
+    backgroundColor: '#020617',
     fullscreen: true,
     autoHideMenuBar: true,
     webPreferences: {
@@ -34,13 +37,14 @@ function createWindow() {
   mainWindow = win;
 
   win.setMenuBarVisibility(false);
+  const presentation = prepareWindowPresentation(win);
 
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
 
     if (input.key === 'F12') {
       event.preventDefault();
-      win.setFullScreen(!win.isFullScreen());
+      presentation.toggleFullScreen();
       return;
     }
 

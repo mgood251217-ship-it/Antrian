@@ -27,6 +27,7 @@ try {
     await run('./electron-session.cjs', ['seed', role], { ANTRIAN_TEST_PROFILE: profile })
     await run('./electron-session.cjs', ['restore', role], { ANTRIAN_TEST_PROFILE: profile })
   }
+  await run('./electron-startup.cjs')
 } catch (error) {
   console.error(error)
   process.exitCode = 1

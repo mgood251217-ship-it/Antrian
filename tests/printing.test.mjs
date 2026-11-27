@@ -52,6 +52,8 @@ test('concurrent print requests stay serialized through their print callbacks', 
   ])
   assert.deepEqual(calls.map(call => call.kind), ['load', 'ready', 'print', 'done', 'load', 'ready', 'print', 'done'])
   assert.equal(windows.length, 1)
+  assert.equal(windows[0].options.focusable, false)
+  assert.equal(windows[0].options.skipTaskbar, true)
   for (const call of calls.filter(call => call.kind === 'print')) {
     assert.equal(call.options.printBackground, false)
     assert.equal(call.options.color, false)

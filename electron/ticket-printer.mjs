@@ -42,6 +42,8 @@ export function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeout
       if (!printWindow || printWindow.isDestroyed()) {
         printWindow = new BrowserWindow({
           show: false,
+          focusable: false,
+          skipTaskbar: true,
           backgroundColor: '#ffffff',
           webPreferences: {
             nodeIntegration: false,

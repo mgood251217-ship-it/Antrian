@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { io } from 'socket.io-client'
 import { getApiUrl } from '../config'
+import { printTicketSilently } from '../services/printing'
 
 function formatTime(date) {
   return date.toLocaleTimeString('id-ID', { hour12: false })
@@ -44,7 +45,7 @@ async function fetchAudioBuffer(url) {
     const response = await fetch(url)
     const arrayBuffer = await response.arrayBuffer()
     return await audioCtx.decodeAudioData(arrayBuffer)
-  } catch (error) {
+  } catch {
     return null
   }
 }
@@ -107,67 +108,6 @@ async function speakPanggilan({ kode_huruf, nomor, loket }) {
   nextAvailableAudioTime = startTime
 }
 
-async function printTicketSilently(ticket, toko) {
-  const query = new URLSearchParams({
-    toko: toko?.nama_toko || '',
-    logo: toko?.logo_toko || '',
-    nomor: ticket?.nomor || '',
-    nama: ticket?.nama || '',
-    waktu: ticket?.waktu || ''
-  }).toString()
-  
-  let url = ''
-  const currentUrl = window.location.href
-  if (currentUrl.includes('#')) {
-    url = currentUrl.split('#')[0] + '#/cetak?' + query
-  } else {
-    try {
-      const urlObj = new URL(currentUrl)
-      urlObj.pathname = '/cetak'
-      urlObj.search = '?' + query
-      url = urlObj.toString()
-    } catch (err) {
-      url = `${window.location.origin}/cetak?${query}`
-    }
-  }
-
-  if (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.printUrl === 'function') {
-    try {
-      await window.electronAPI.printUrl(url)
-    } catch (error) {
-      console.error(error)
-    }
-  } else {
-    const iframe = document.createElement('iframe')
-    iframe.style.position = 'fixed'
-    iframe.style.right = '0'
-    iframe.style.bottom = '0'
-    iframe.style.width = '0'
-    iframe.style.height = '0'
-    iframe.style.border = '0'
-    iframe.src = url
-    document.body.appendChild(iframe)
-    
-    let printed = false
-    iframe.onload = () => {
-      if (printed) return
-      printed = true
-      
-      window.setTimeout(() => {
-        try {
-          iframe.contentWindow.focus()
-          iframe.contentWindow.print()
-        } catch (e) {
-          console.error(e)
-        }
-        window.setTimeout(() => {
-          if (document.body.contains(iframe)) document.body.removeChild(iframe)
-        }, 60000)
-      }, 500)
-    }
-  }
-}
-
 function TileNumber({ text, tileSize = 72, gap = 6, flashKey, emptyLabel = '' }) {
   const isEmpty = !text || text === '-'
 
@@ -215,6 +155,7 @@ export default function Display() {
   const [loadingId, setLoadingId] = useState(null)
   const [ticketData, setTicketData] = useState(null)
   const [showPreview, setShowPreview] = useState(false)
+  const [printError, setPrintError] = useState('')
   const [antrianCounts, setAntrianCounts] = useState([])
   const [selesaiFlash, setSelesaiFlash] = useState({})
   
@@ -324,8 +265,9 @@ export default function Display() {
   }, [fetchStateRecovery, jenisAntrian]);
 
   const handleAmbilAntrian = useCallback(async (id) => {
-    if (printLockRef.current) return
+    if (printLockRef.current || showPreview) return
     printLockRef.current = true
+    setPrintError('')
     setLoadingId(id)
 
     const releaseLockAfterCooldown = () => {
@@ -360,36 +302,42 @@ export default function Display() {
         if (toko.print_mode === 'preview') {
           setShowPreview(true)
           releaseLockNow()
-        } else if (typeof window !== 'undefined') {
-          window.setTimeout(async () => {
-            try {
-              await printTicketSilently(nextTicket, toko)
-            } finally {
-              releaseLockAfterCooldown()
-            }
-          }, 300)
         } else {
-          releaseLockNow()
+          try {
+            await printTicketSilently(nextTicket, toko)
+            releaseLockAfterCooldown()
+          } catch (error) {
+            setPrintError(error.message || 'Printer gagal mencetak tiket.')
+            setShowPreview(true)
+            releaseLockNow()
+          }
         }
       } else {
         releaseLockNow()
+        window.alert(result.message || 'Gagal mengambil nomor antrian. Silakan coba lagi.')
       }
     } catch (error) {
+      console.error(error)
       releaseLockNow()
+      window.alert('Gagal mengambil nomor antrian. Periksa koneksi ke server.')
     }
-  }, [toko])
+  }, [toko, showPreview])
 
   const handleKonfirmasiCetak = async () => {
     if (printLockRef.current) return
     printLockRef.current = true
     setIsConfirmPrinting(true)
+    setPrintError('')
 
     try {
       await printTicketSilently(ticketData, toko)
-    } finally {
       setShowPreview(false)
+    } catch (error) {
+      setPrintError(error.message || 'Printer gagal mencetak tiket.')
+    } finally {
       window.setTimeout(() => {
         printLockRef.current = false
+        setLoadingId(null)
         setIsConfirmPrinting(false)
       }, PRINT_COOLDOWN_MS)
     }
@@ -459,6 +407,7 @@ export default function Display() {
 
   useEffect(() => {
     const handleKeyDown = (event) => {
+      if (showPreview || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return
       if (event.key === 'Escape') {
         navigate('/pengaturan')
         return
@@ -475,7 +424,7 @@ export default function Display() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [jenisAntrian, navigate, handleAmbilAntrian])
+  }, [jenisAntrian, navigate, handleAmbilAntrian, showPreview])
 
   const globalAndPrintStyles = `
     html, body, #root {
@@ -689,27 +638,28 @@ export default function Display() {
       {showPreview && ticketData && (
         <div className="no-print" style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.65)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
           <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '16px', padding: '32px', width: '320px', textAlign: 'center', boxShadow: '0 20px 50px rgba(0,0,0,0.4)' }}>
-            <p className="eyebrow" style={{ margin: '0 0 4px 0' }}>Preview Antrian</p>
+            <p className="eyebrow" style={{ margin: '0 0 4px 0' }}>{printError ? 'Tiket belum tercetak' : 'Preview Antrian'}</p>
             <h2 style={{ margin: '0 0 16px 0', color: 'var(--text)', fontSize: '18px' }}>{ticketData.nama}</h2>
             {toko.logo_toko && <img src={resolveLogoUrl(toko.logo_toko)} alt="Logo" style={{ width: '44px', height: '44px', objectFit: 'contain', marginBottom: '12px' }} />}
             <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
               <TileNumber text={ticketData.nomor} tileSize={40} gap={4} />
             </div>
             <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '0 0 24px 0' }}>{ticketData.waktu}</p>
+            {printError && <p role="alert" style={{ color: 'var(--danger)', fontSize: '14px', marginBottom: '16px' }}>{printError} Nomor sudah tersimpan. Cetak ulang menggunakan nomor yang sama.</p>}
             <div style={{ display: 'flex', gap: '12px' }}>
               <button
                 onClick={handleBatalCetak}
                 disabled={isConfirmPrinting}
                 style={{ flex: 1, padding: '12px', borderRadius: '8px', border: '1px solid var(--border)', backgroundColor: 'transparent', color: 'var(--text)', cursor: isConfirmPrinting ? 'wait' : 'pointer', fontSize: '15px', opacity: isConfirmPrinting ? 0.6 : 1 }}
               >
-                Batal
+                Tutup
               </button>
               <button
                 onClick={handleKonfirmasiCetak}
                 disabled={isConfirmPrinting}
                 style={{ flex: 1, padding: '12px', borderRadius: '8px', border: 'none', backgroundColor: 'var(--primary)', color: '#fff', cursor: isConfirmPrinting ? 'wait' : 'pointer', fontSize: '15px', fontWeight: 'bold', opacity: isConfirmPrinting ? 0.7 : 1 }}
               >
-                {isConfirmPrinting ? 'Mencetak...' : 'Cetak'}
+                {isConfirmPrinting ? 'Mencetak...' : printError ? 'Cetak ulang' : 'Cetak'}
               </button>
             </div>
           </div>

@@ -207,29 +207,21 @@ function getNetworkIP() {
 
     app.post('/api/cetak_antrian', (req, res) => {
       const { id } = req.body;
-      db.get('SELECT * FROM jenis_antrian WHERE id = ?', [id], (err, row) => {
-        if (err || !row) return res.status(500).json({ success: false });
+      db.get('SELECT * FROM jenis_antrian WHERE id = ?', [id], (err, jenis) => {
+        if (err) return res.status(500).json({ success: false });
+        if (!jenis) return res.status(404).json({ success: false, message: 'Jenis antrian tidak ditemukan.' });
 
-        // Nomor antrian dihitung dari jumlah antrian HARI INI saja untuk jenis ini,
-        // sehingga otomatis mulai dari 001 lagi setiap hari tanpa perlu hapus data lama.
+        // Allocate and insert in one statement so concurrent kiosks cannot share a number.
         db.get(`
-          SELECT COUNT(*) AS jumlah FROM antrian
+          INSERT INTO antrian (type_id, nomor, status)
+          SELECT ?, printf('%03d', COALESCE(MAX(CAST(nomor AS INTEGER)), 0) + 1), 'menunggu'
+          FROM antrian
           WHERE type_id = ? AND date(datetime, 'localtime') = date('now', 'localtime')
-        `, [id], (err, countRow) => {
+          RETURNING nomor
+        `, [id, id], (err, ticket) => {
           if (err) return res.status(500).json({ success: false });
-
-          const nextNumber = (countRow ? countRow.jumlah : 0) + 1;
-          const nomorFormat = nextNumber.toString().padStart(3, '0');
-
-          db.run('INSERT INTO antrian (type_id, nomor, status) VALUES (?, ?, ?)', [id, nomorFormat, 'menunggu'], (err) => {
-            if (err) return res.status(500).json({ success: false });
-
-            // Ambil antrian tidak mengubah tampilan LOKET/NOMOR utama di Display,
-            // itu hanya berubah saat ada panggilan dari Loket.
-            broadcastCounts();
-
-            res.json({ success: true, nomor: nomorFormat, nama: row.nama, kode_huruf: row.kode_huruf });
-          });
+          broadcastCounts();
+          res.json({ success: true, nomor: ticket.nomor, nama: jenis.nama, kode_huruf: jenis.kode_huruf });
         });
       });
     });
@@ -286,7 +278,7 @@ function getNetworkIP() {
         FROM antrian a
         JOIN jenis_antrian j ON a.type_id = j.id
         WHERE date(a.datetime, 'localtime') = date('now', 'localtime')
-        ORDER BY a.datetime ASC
+        ORDER BY a.datetime ASC, a.id ASC
       `, [], (err, rows) => {
         if (err) return res.status(500).json({ success: false });
         res.json({ success: true, data: rows || [] });
@@ -303,7 +295,7 @@ function getNetworkIP() {
         FROM antrian a
         JOIN jenis_antrian j ON a.type_id = j.id
         WHERE date(a.datetime, 'localtime') = COALESCE(?, date('now', 'localtime'))
-        ORDER BY a.datetime ASC
+        ORDER BY a.datetime ASC, a.id ASC
       `, [tanggal], (err, rows) => {
         if (err) return res.status(500).json({ success: false });
         res.json({ success: true, tanggal, data: rows || [] });
@@ -317,7 +309,7 @@ function getNetworkIP() {
         FROM antrian a 
         JOIN jenis_antrian j ON a.type_id = j.id 
         WHERE a.type_id = ? AND a.status = 'menunggu' AND date(a.datetime, 'localtime') = date('now', 'localtime')
-        ORDER BY a.datetime ASC LIMIT 1
+        ORDER BY a.datetime ASC, a.id ASC LIMIT 1
       `, [type_id], (err, row) => {
         if (err) return res.status(500).json({ success: false });
         if (!row) return res.json({ success: true, data: null });
@@ -327,31 +319,36 @@ function getNetworkIP() {
 
     app.post('/api/antrian/panggil_next', (req, res) => {
       const { type_id, namaLoket } = req.body;
+      const loket = displayState.lokets.find(x => x.name === namaLoket);
+      if (!loket) return res.status(404).json({ success: false, message: 'Loket tidak ditemukan.' });
+      if (loket.status) return res.status(409).json({ success: false, message: 'Loket sedang tidak melayani antrian.' });
+
+      // Claim the next ticket atomically, including the one-active-ticket-per-counter check.
       db.get(`
-        SELECT a.*, j.kode_huruf 
-        FROM antrian a 
-        JOIN jenis_antrian j ON a.type_id = j.id 
-        WHERE a.type_id = ? AND a.status = 'menunggu' AND date(a.datetime, 'localtime') = date('now', 'localtime')
-        ORDER BY a.datetime ASC LIMIT 1
-      `, [type_id], (err, row) => {
+        UPDATE antrian SET status = 'dipanggil', loket = ?, waktu_panggil = CURRENT_TIMESTAMP
+        WHERE id = (
+          SELECT id FROM antrian
+          WHERE type_id = ? AND status = 'menunggu' AND date(datetime, 'localtime') = date('now', 'localtime')
+          ORDER BY datetime ASC, id ASC LIMIT 1
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM antrian
+          WHERE loket = ? AND status = 'dipanggil' AND date(datetime, 'localtime') = date('now', 'localtime')
+        )
+        RETURNING id, nomor, (SELECT kode_huruf FROM jenis_antrian WHERE id = antrian.type_id) AS kode_huruf
+      `, [namaLoket, type_id, namaLoket], (err, row) => {
         if (err) return res.status(500).json({ success: false });
-        if (!row) return res.json({ success: false, message: 'Belum ada antrian yang menunggu' });
+        if (!row) return res.status(409).json({ success: false, message: 'Tidak ada antrian menunggu atau loket masih melayani antrian.' });
 
-        db.run('UPDATE antrian SET status = ?, loket = ?, waktu_panggil = CURRENT_TIMESTAMP WHERE id = ?', ['dipanggil', namaLoket, row.id], (err) => {
-          if (err) return res.status(500).json({ success: false });
+        const nomorLengkap = `${row.kode_huruf} ${row.nomor}`;
+        loket.nomor = nomorLengkap;
+        displayState.loketA = nomorLengkap;
+        displayState.currentLoket = namaLoket;
 
-          const nomorLengkap = `${row.kode_huruf} ${row.nomor}`;
-          const loket = displayState.lokets.find(x => x.name === namaLoket);
-          if (loket) loket.nomor = nomorLengkap;
-          
-          displayState.loketA = nomorLengkap;
-          displayState.currentLoket = namaLoket;
-          
-          io.emit('update_display', displayState);
-          io.emit('panggilan_antrian', { kode_huruf: row.kode_huruf, nomor: row.nomor, loket: namaLoket });
-          broadcastCounts();
-          res.json({ success: true, id_antrian: row.id, nomorLengkap });
-        });
+        io.emit('update_display', displayState);
+        io.emit('panggilan_antrian', { kode_huruf: row.kode_huruf, nomor: row.nomor, loket: namaLoket });
+        broadcastCounts();
+        res.json({ success: true, id_antrian: row.id, nomorLengkap });
       });
     });
 
@@ -569,10 +566,11 @@ function getNetworkIP() {
       }
     });
 
-    server.listen(3000, () => {
-      console.log(`Server berjalan di http://${getNetworkIP()}:3000`);
+    server.listen(Number(process.env.ANTRIAN_PORT || 3000), () => {
+      console.log(`Server berjalan di http://${getNetworkIP()}:${server.address().port}`);
     });
   } catch (error) {
+    console.error('Gagal menjalankan server antrian:', error);
     process.exit(1);
   }
 })();

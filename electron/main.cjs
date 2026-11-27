@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 process.env.ANTRIAN_DATA_DIR = app.getPath('userData');
 
@@ -8,61 +9,14 @@ nativeTheme.themeSource = 'light';
 require('./server.cjs');
 
 let mainWindow;
-let printWin = null;
-let printWinLoaded = null;
+const ticketPrinter = import('./ticket-printer.mjs').then(({ createTicketPrinter }) =>
+  createTicketPrinter({ BrowserWindow, getAppBaseUrl })
+);
 
 function getAppBaseUrl() {
   return app.isPackaged
-    ? `file://${path.join(__dirname, '../dist/index.html')}`
+    ? pathToFileURL(path.join(__dirname, '../dist/index.html')).href
     : 'http://localhost:5178';
-}
-
-function createPrintWindow() {
-  const win = new BrowserWindow({
-    show: false,
-    webPreferences: {
-      nodeIntegration: true
-    }
-  });
-
-  win.on('closed', () => {
-    if (printWin === win) {
-      printWin = null;
-      printWinLoaded = null;
-    }
-  });
-
-  return win;
-}
-
-function warmupPrintWindow() {
-  printWin = createPrintWindow();
-  printWinLoaded = printWin.loadURL(`${getAppBaseUrl()}#/cetak`).catch((error) => {
-    console.error('Gagal menyiapkan jendela cetak:', error);
-  });
-}
-
-async function waitForPrintContentReady(win) {
-  try {
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    await win.webContents.executeJavaScript(`
-      new Promise((resolve) => {
-        const start = Date.now();
-        function checkReady() {
-          const imgs = Array.from(document.images || []);
-          const imagesReady = imgs.length === 0 || imgs.every((img) => img.complete);
-          if (imagesReady || Date.now() - start > 3000) {
-            resolve(true);
-          } else {
-            setTimeout(checkReady, 30);
-          }
-        }
-        checkReady();
-      });
-    `);
-  } catch (error) {
-
-  }
 }
 
 function createWindow() {
@@ -104,7 +58,10 @@ function createWindow() {
   const startUrl = getAppBaseUrl();
 
   win.loadURL(startUrl);
-  warmupPrintWindow();
+  win.on('closed', () => {
+    mainWindow = null;
+    ticketPrinter.then(printer => printer.close());
+  });
 }
 
 ipcMain.on('restart-app', () => {
@@ -113,54 +70,16 @@ ipcMain.on('restart-app', () => {
 });
 
 ipcMain.handle('print-url', async (event, url) => {
-  const hashIndex = url.indexOf('#');
-  const hashPart = hashIndex >= 0 ? url.slice(hashIndex + 1) : '';
-
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    throw new Error('Permintaan cetak tidak valid.');
+  }
+  const printer = await ticketPrinter;
   try {
-    if (!printWin || printWin.isDestroyed()) {
-      warmupPrintWindow();
-    }
-    await printWinLoaded;
-
-    if (hashPart) {
-      await printWin.webContents.executeJavaScript(
-        `window.location.hash = ${JSON.stringify(hashPart)};`
-      );
-    } else {
-      await printWin.loadURL(url);
-    }
-
-    await waitForPrintContentReady(printWin);
-
-    const printers = await printWin.webContents.getPrintersAsync();
-    const defaultPrinter = printers.find(p => p.isDefault) || printers[0];
-
-    await new Promise((resolve, reject) => {
-      printWin.webContents.print(
-        {
-          silent: true,
-          printBackground: true,
-          deviceName: defaultPrinter ? defaultPrinter.name : '',
-          margins: { marginType: 'none' },
-          dpi: { horizontal: 203, vertical: 203 }
-        },
-        (success, errorType) => {
-          if (success) {
-            resolve();
-          } else {
-            reject(new Error(errorType || 'Print gagal'));
-          }
-        }
-      );
-    });
+    await printer.print(url);
+    return { success: true };
   } catch (error) {
-    console.error(error);
-    if (printWin && !printWin.isDestroyed()) {
-      printWin.destroy();
-    }
-    printWin = null;
-    printWinLoaded = null;
-    throw error;
+    console.error('Gagal mencetak tiket:', error);
+    return { success: false, message: error.message };
   }
 });
 

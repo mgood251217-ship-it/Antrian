@@ -19,30 +19,48 @@ export default function Cetak() {
   const logoUrl = resolveLogoUrl(logo)
 
   return (
-    <div className="ticket-wrapper">
+    <div className="ticket-wrapper" data-print-query={searchParams.toString()}>
       <style>
         {`
           @page {
             margin: 0;
             size: auto;
           }
-          html, body {
+          :root {
+            color-scheme: only light !important;
+          }
+          html, body, #root {
             margin: 0 !important;
             padding: 0 !important;
             width: 100% !important;
-            background-color: #ffffff !important;
-            -webkit-print-color-adjust: exact;
+            height: auto !important;
+            min-height: 0 !important;
+            background: #ffffff !important;
+            color: #000000 !important;
+            overflow: visible !important;
           }
           .ticket-wrapper {
             width: 264px;
+            max-width: 100%;
             margin: 0;
             padding: 10px 5px;
             text-align: center;
             font-family: 'Courier New', Courier, monospace;
             color: #000000;
+            background: #ffffff;
+            line-height: 1.35;
+            overflow-wrap: anywhere;
           }
           * {
             box-sizing: border-box;
+          }
+          .ticket-wrapper, .ticket-wrapper * {
+            background-image: none !important;
+            box-shadow: none !important;
+            text-shadow: none !important;
+          }
+          @media print {
+            .ticket-wrapper { break-inside: avoid; }
           }
         `}
       </style>

@@ -13,7 +13,8 @@ app.disableHardwareAcceleration();
 nativeTheme.themeSource = 'dark';
 
 app.whenReady().then(async () => {
-  const { waitForPrintContent, createTicketPrinter } = await import('../electron/ticket-printer.mjs');
+  const { createTicketPrinter } = require('../electron/ticket-printer.cjs');
+  const { waitForPrintContent } = await import('../src/services/print-content.js');
   let win;
   const logo = fs.readFileSync(path.resolve(__dirname, '../electron/uploads/logo_1786162854211.webp'));
   const assets = http.createServer((request, response) => {
@@ -22,7 +23,7 @@ app.whenReady().then(async () => {
   });
   await new Promise(resolve => assets.listen(0, '127.0.0.1', resolve));
   try {
-    const base = pathToFileURL(path.resolve(__dirname, '../dist/index.html')).href;
+    const base = process.env.ANTRIAN_RENDERER_BASE_URL || pathToFileURL(path.resolve(__dirname, '../dist/index.html')).href;
     win = new BrowserWindow({ show: false, width: 320, height: 500, backgroundColor: '#ffffff', webPreferences: { backgroundThrottling: false } });
     const query = new URLSearchParams({ toko: 'Maxprint', nomor: 'A 123', nama: 'Customer Service', waktu: '27/11/2026, 16.30', logo: `http://127.0.0.1:${assets.address().port}/logo.webp` }).toString();
     await win.loadURL(`${base}#/cetak?${query}`);

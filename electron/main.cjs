@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { prepareWindowPresentation } = require('./window-presentation.cjs');
+const { createTicketPrinter } = require('./ticket-printer.cjs');
 
 process.env.ANTRIAN_DATA_DIR = app.getPath('userData');
 
@@ -10,9 +11,7 @@ nativeTheme.themeSource = 'light';
 require('./server.cjs');
 
 let mainWindow;
-const ticketPrinter = import('./ticket-printer.mjs').then(({ createTicketPrinter }) =>
-  createTicketPrinter({ BrowserWindow, getAppBaseUrl })
-);
+const ticketPrinter = createTicketPrinter({ BrowserWindow, getAppBaseUrl });
 
 function getAppBaseUrl() {
   return app.isPackaged
@@ -64,7 +63,7 @@ function createWindow() {
   win.loadURL(startUrl);
   win.on('closed', () => {
     mainWindow = null;
-    ticketPrinter.then(printer => printer.close());
+    ticketPrinter.close();
   });
 }
 
@@ -77,9 +76,8 @@ ipcMain.handle('print-url', async (event, url) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) {
     throw new Error('Permintaan cetak tidak valid.');
   }
-  const printer = await ticketPrinter;
   try {
-    await printer.print(url);
+    await ticketPrinter.print(url);
     return { success: true };
   } catch (error) {
     console.error('Gagal mencetak tiket:', error);

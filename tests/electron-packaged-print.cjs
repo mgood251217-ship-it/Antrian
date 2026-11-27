@@ -1,0 +1,96 @@
+// Exercise the packaged main entry, preload and IPC; replace only OS printing.
+const electron = require('electron');
+const { app, BrowserWindow } = electron;
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'antrian-packaged-print-')));
+app.disableHardwareAcceleration();
+const archive = path.resolve(process.env.ANTRIAN_PACKAGED_ASAR || 'release/win-unpacked/resources/app.asar');
+const mainEntry = path.join(archive, 'electron/main.cjs');
+const printed = [];
+const unhandled = [];
+process.on('unhandledRejection', error => { unhandled.push(error); });
+let mainWindow;
+
+app.whenReady().then(async () => {
+  const originalLoad = Module._load;
+  try {
+    const mainLoaded = new Promise(resolve => {
+      class TestWindow extends BrowserWindow {
+        constructor(options) {
+          super({ ...options, fullscreen: false, show: false });
+          if (!mainWindow) {
+            mainWindow = this;
+            this.webContents.once('did-finish-load', resolve);
+          } else {
+            this.webContents.getPrintersAsync = async () => [{ name: 'Test Thermal', isDefault: true }];
+            this.webContents.print = async (printOptions, callback) => {
+              try {
+                const number = await this.webContents.executeJavaScript(`document.querySelector('h1').textContent`);
+                printed.push({ number, options: printOptions });
+                callback(true);
+              } catch (error) { callback(false, error.message); }
+            };
+          }
+        }
+        // Presentation is covered by the native startup test; keep this test hidden.
+        show() {}
+        setFullScreen() {}
+        setKiosk() {}
+        setAlwaysOnTop() {}
+        moveTop() {}
+        focus() {}
+      }
+      const appFacade = {
+        isPackaged: true,
+        getPath: app.getPath.bind(app),
+        whenReady: app.whenReady.bind(app),
+        setLoginItemSettings() {},
+        on() {},
+        quit() {},
+        relaunch() { throw new Error('Unexpected relaunch in packaged print test'); },
+        exit() { throw new Error('Unexpected exit in packaged print test'); }
+      };
+      Module._load = function (request, parent, isMain) {
+        if (parent?.filename === mainEntry) {
+          if (request === 'electron') return { ...electron, app: appFacade, BrowserWindow: TestWindow };
+          if (request === './server.cjs') return {};
+        }
+        return originalLoad.call(this, request, parent, isMain);
+      };
+      require(mainEntry);
+    });
+    Module._load = originalLoad;
+    await Promise.race([
+      mainLoaded,
+      new Promise((resolve, reject) => setTimeout(() => reject(new Error('Packaged main window failed to load')), 10000))
+    ]);
+    const result = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const base = location.href.split('#')[0];
+      const results = await Promise.all([
+        window.electronAPI.printUrl(base + '#/cetak?nomor=A+001&nama=Teller'),
+        window.electronAPI.printUrl(base + '#/cetak?nomor=A+002&nama=Teller')
+      ]);
+      const invalid = await window.electronAPI.printUrl(base + '#/display');
+      return { results, invalid };
+    })()`);
+    assert.deepEqual(result.results, [{ success: true }, { success: true }]);
+    assert.equal(result.invalid.success, false);
+    assert.match(result.invalid.message, /Alamat tiket tidak valid/);
+    assert.deepEqual(printed.map(job => job.number), ['A 001', 'A 002']);
+    assert.ok(printed.every(job => job.options.printBackground === false));
+    assert.equal(unhandled.length, 0);
+    console.log(JSON.stringify({ success: true, archive, packagedMainPreloadIpc: true, printed: printed.map(job => job.number), structuredFailure: true, physicalPaperSent: false }));
+    mainWindow.destroy();
+    app.exit(0);
+  } catch (error) {
+    Module._load = originalLoad;
+    console.error(error);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    app.exit(1);
+  }
+});

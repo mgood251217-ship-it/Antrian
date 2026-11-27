@@ -7,14 +7,18 @@
   "scripts": {
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5178 && cross-env VITE_DEV_SERVER_URL=http://localhost:5178 electron .\"",
     "build": "vite build",
-    "dist": "vite build && electron-builder",
+    "dist": "vite build && electron-builder && npm run test:packaged",
     "start": "electron .",
     "lint": "eslint .",
     "test": "node --test tests/*.test.mjs",
     "test:renderer": "node tests/run-electron-renderer.mjs",
+    "test:packaged": "node tests/run-packaged-print.mjs",
     "preview": "vite preview"
   },
   "build": {
+    "directories": {
+      "output": "release"
+    },
     "appId": "com.antrian.app",
     "asar": true,
     "asarUnpack": [

@@ -1,4 +1,4 @@
-import { waitForPrintContent } from '../../electron/ticket-printer.mjs'
+import { waitForPrintContent } from './print-content.js'
 import { getApiUrl } from '../config.js'
 
 export function buildTicketUrl(ticket, toko, currentUrl = window.location.href) {

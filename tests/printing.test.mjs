@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createTicketPrinter, waitForPrintContent } from '../electron/ticket-printer.mjs'
+import ticketPrinting from '../electron/ticket-printer.cjs'
 import { buildTicketUrl } from '../src/services/printing.js'
+import { waitForPrintContent } from '../src/services/print-content.js'
+
+const { createTicketPrinter } = ticketPrinting
 
 function fakePrinter({ failFirst = false, hangFirst = false, printers = [{ name: 'Thermal', isDefault: true }], printTimeoutMs } = {}) {
   const calls = []

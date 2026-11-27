@@ -13,6 +13,8 @@ const archive = path.resolve(process.env.ANTRIAN_PACKAGED_ASAR || 'release/win-u
 const mainEntry = path.join(archive, 'electron/main.cjs');
 const printed = [];
 const unhandled = [];
+const expectedErrors = [];
+const originalConsoleError = console.error;
 process.on('unhandledRejection', error => { unhandled.push(error); });
 let mainWindow;
 
@@ -69,6 +71,11 @@ app.whenReady().then(async () => {
       mainLoaded,
       new Promise((resolve, reject) => setTimeout(() => reject(new Error('Packaged main window failed to load')), 10000))
     ]);
+    console.error = (...args) => {
+      if (args[0] === 'Gagal mencetak tiket:' && args[1]?.message === 'Alamat tiket tidak valid.') {
+        expectedErrors.push(args[1]);
+      } else originalConsoleError(...args);
+    };
     const result = await mainWindow.webContents.executeJavaScript(`(async () => {
       const base = location.href.split('#')[0];
       const results = await Promise.all([
@@ -84,11 +91,14 @@ app.whenReady().then(async () => {
     assert.deepEqual(printed.map(job => job.number), ['A 001', 'A 002']);
     assert.ok(printed.every(job => job.options.printBackground === false));
     assert.equal(unhandled.length, 0);
+    assert.equal(expectedErrors.length, 1);
+    console.error = originalConsoleError;
     console.log(JSON.stringify({ success: true, archive, packagedMainPreloadIpc: true, printed: printed.map(job => job.number), structuredFailure: true, physicalPaperSent: false }));
     mainWindow.destroy();
     app.exit(0);
   } catch (error) {
     Module._load = originalLoad;
+    console.error = originalConsoleError;
     console.error(error);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
     app.exit(1);

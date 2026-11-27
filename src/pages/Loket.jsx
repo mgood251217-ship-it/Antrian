@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
+import { clearSession } from '../services/session';
 import Button from '../components/Button/Button';
 import Card from '../components/Card/Card';
 import Input from '../components/Input/Input';
@@ -326,7 +327,7 @@ export default function Loket() {
 
   const handleLogout = (e) => {
     e.preventDefault();
-    localStorage.removeItem('loketName');
+    clearSession();
     navigate('/');
   };
 

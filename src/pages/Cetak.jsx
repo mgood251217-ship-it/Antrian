@@ -15,6 +15,8 @@ export default function Cetak() {
   const nomor = searchParams.get('nomor') || '-'
   const nama = searchParams.get('nama') || ''
   const waktu = searchParams.get('waktu') || ''
+  const paperWidth = Number(searchParams.get('paper_width')) === 58 ? 58 : 80
+  const sideMargin = paperWidth === 58 ? 5 : 4
 
   const logoUrl = resolveLogoUrl(logo)
 
@@ -24,7 +26,7 @@ export default function Cetak() {
         {`
           @page {
             margin: 0;
-            size: auto;
+            size: ${paperWidth}mm 297mm;
           }
           :root {
             color-scheme: only light !important;
@@ -40,10 +42,10 @@ export default function Cetak() {
             overflow: visible !important;
           }
           .ticket-wrapper {
-            width: 264px;
+            width: ${paperWidth}mm;
             max-width: 100%;
-            margin: 0;
-            padding: 10px 5px;
+            margin: 0 auto;
+            padding: 3mm ${sideMargin}mm;
             text-align: center;
             font-family: 'Courier New', Courier, monospace;
             color: #000000;

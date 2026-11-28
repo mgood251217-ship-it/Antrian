@@ -7,6 +7,7 @@ import Card from '../components/Card/Card'
 import Input from '../components/Input/Input'
 import Select from '../components/Select/Select'
 import { clearServerSession } from '../services/session'
+import { normalizePrintScale } from '../services/print-settings'
 import { DEFAULT_THEME, applyTheme, loadAndApplyTheme } from '../services/theme'
 
 const COLOR_FIELDS = [
@@ -96,6 +97,8 @@ export default function Pengaturan() {
   const [logoPreview, setLogoPreview] = useState('')
   const [runningText, setRunningText] = useState('')
   const [printMode, setPrintMode] = useState('langsung')
+  const [paperWidth, setPaperWidth] = useState('80')
+  const [printScale, setPrintScale] = useState('100')
   const [videoUrl, setVideoUrl] = useState('')
   const [videoFile, setVideoFile] = useState(null)
   const [videoPreview, setVideoPreview] = useState('')
@@ -161,6 +164,8 @@ export default function Pengaturan() {
       setLogoToko(data.data.logo_toko || '')
       setRunningText(data.data.running_text || '')
       setPrintMode(data.data.print_mode || 'langsung')
+      setPaperWidth(Number(data.data.paper_width) === 58 ? '58' : '80')
+      setPrintScale(String(normalizePrintScale(data.data.print_scale)))
       setVideoUrl(data.data.video_url || '')
     }
   }
@@ -187,6 +192,8 @@ export default function Pengaturan() {
     formData.append('nama_toko', namaToko)
     formData.append('running_text', runningText)
     formData.append('print_mode', printMode)
+    formData.append('paper_width', paperWidth)
+    formData.append('print_scale', printScale)
     if (logoFile) {
       formData.append('logo', logoFile)
     }
@@ -194,15 +201,20 @@ export default function Pengaturan() {
       formData.append('video', videoFile)
     }
 
-    await fetch(`${getApiUrl()}/api/pengaturan_toko`, {
-      method: 'POST',
-      body: formData
-    })
-    
-    setLogoFile(null)
-    setVideoFile(null)
-    alert('Pengaturan toko berhasil disimpan')
-    fetchPengaturanToko()
+    try {
+      const res = await fetch(`${getApiUrl()}/api/pengaturan_toko`, {
+        method: 'POST',
+        body: formData
+      })
+      const data = await res.json()
+      if (!res.ok || !data.success) throw new Error(data.message || 'Gagal menyimpan pengaturan toko.')
+      setLogoFile(null)
+      setVideoFile(null)
+      alert('Pengaturan toko berhasil disimpan')
+      await fetchPengaturanToko()
+    } catch (error) {
+      alert(error.message || 'Gagal menyimpan pengaturan toko.')
+    }
   }
 
   const saveJenis = async (e) => {
@@ -471,6 +483,37 @@ export default function Pengaturan() {
                   margin="0"
                   style={{ width: '100%' }}
                 />
+              </div>
+
+              <Select
+                name="paper_width"
+                label="Ukuran Kertas Printer"
+                value={paperWidth}
+                onChange={(e) => setPaperWidth(e.target.value || '80')}
+                options={[
+                  { value: '58', label: '58 mm (5,8 cm)' },
+                  { value: '80', label: '80 mm (8 cm)' }
+                ]}
+                margin="0"
+              />
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <label htmlFor="print-scale" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Skala Cetak (%)</label>
+                <Input
+                  id="print-scale"
+                  name="print_scale"
+                  type="number"
+                  min="50"
+                  max="300"
+                  step="1"
+                  required
+                  value={printScale}
+                  onChange={(e) => setPrintScale(e.target.value)}
+                  aria-describedby="print-scale-help"
+                />
+                <small id="print-scale-help" style={{ color: 'var(--text-muted)' }}>
+                  50–300%. Normal 100%; naikkan ke 125% atau 150% untuk memperbesar cetakan.
+                </small>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

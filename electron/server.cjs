@@ -145,9 +145,16 @@ function getNetworkIP() {
     });
 
     app.post('/api/pengaturan_toko', upload.fields([{ name: 'logo', maxCount: 1 }, { name: 'video', maxCount: 1 }]), (req, res) => {
-      const { nama_toko, running_text, print_mode, video_url } = req.body;
+      const { nama_toko, running_text, print_mode, video_url, paper_width, print_scale } = req.body;
+      if (paper_width !== undefined && ![58, 80].includes(Number(paper_width))) {
+        return res.status(400).json({ success: false, message: 'Ukuran kertas harus 58 mm atau 80 mm.' });
+      }
 
-      db.get('SELECT logo_toko, video_url FROM pengaturan_toko WHERE id = 1', [], (err, row) => {
+      if (print_scale !== undefined && (!Number.isInteger(Number(print_scale)) || Number(print_scale) < 50 || Number(print_scale) > 300)) {
+        return res.status(400).json({ success: false, message: 'Skala cetak harus berupa angka bulat antara 50% dan 300%.' });
+      }
+
+      db.get('SELECT logo_toko, video_url, paper_width, print_scale FROM pengaturan_toko WHERE id = 1', [], (err, row) => {
         if (err) return res.status(500).json({ success: false });
 
         const logoFile = req.files && req.files.logo && req.files.logo[0];
@@ -162,14 +169,16 @@ function getNetworkIP() {
           : (video_url !== undefined ? video_url : (row ? row.video_url : ''));
 
         const finalPrintMode = print_mode === 'preview' ? 'preview' : 'langsung';
+        const finalPaperWidth = paper_width === undefined ? (row?.paper_width || 80) : Number(paper_width);
+        const finalPrintScale = print_scale === undefined ? (row?.print_scale || 100) : Number(print_scale);
 
         db.run(`
-          INSERT OR REPLACE INTO pengaturan_toko (id, nama_toko, logo_toko, running_text, print_mode, video_url) 
-          VALUES (1, ?, ?, ?, ?, ?)
-        `, [nama_toko, logo_toko, running_text, finalPrintMode, finalVideoUrl], function(err) {
+          INSERT OR REPLACE INTO pengaturan_toko (id, nama_toko, logo_toko, running_text, print_mode, video_url, paper_width, print_scale)
+          VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+        `, [nama_toko, logo_toko, running_text, finalPrintMode, finalVideoUrl, finalPaperWidth, finalPrintScale], function(err) {
           if (err) return res.status(500).json({ success: false });
-          io.emit('update_toko', { nama_toko, logo_toko, running_text, print_mode: finalPrintMode, video_url: finalVideoUrl });
-          res.json({ success: true, logo_toko, print_mode: finalPrintMode, video_url: finalVideoUrl });
+          io.emit('update_toko', { nama_toko, logo_toko, running_text, print_mode: finalPrintMode, video_url: finalVideoUrl, paper_width: finalPaperWidth, print_scale: finalPrintScale });
+          res.json({ success: true, logo_toko, print_mode: finalPrintMode, video_url: finalVideoUrl, paper_width: finalPaperWidth, print_scale: finalPrintScale });
         });
       });
     });

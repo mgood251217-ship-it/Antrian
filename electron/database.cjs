@@ -49,6 +49,8 @@ async function initDB() {
         logo_toko TEXT,
         running_text TEXT,
         print_mode TEXT DEFAULT 'langsung',
+        paper_width INTEGER NOT NULL DEFAULT 80 CHECK (paper_width IN (58, 80)),
+        print_scale INTEGER NOT NULL DEFAULT 100 CHECK (print_scale BETWEEN 50 AND 300),
         video_url TEXT DEFAULT ''
       );
       CREATE TABLE IF NOT EXISTS pengaturan_tema (
@@ -61,7 +63,11 @@ async function initDB() {
     const migrations = {
       antrian: { waktu_panggil: 'DATETIME', waktu_selesai: 'DATETIME' },
       jenis_antrian: { shortcut: 'TEXT', current_number: 'INTEGER DEFAULT 0' },
-      pengaturan_toko: { print_mode: "TEXT DEFAULT 'langsung'", video_url: "TEXT DEFAULT ''" }
+      pengaturan_toko: {
+        print_mode: "TEXT DEFAULT 'langsung'", video_url: "TEXT DEFAULT ''",
+        paper_width: 'INTEGER NOT NULL DEFAULT 80 CHECK (paper_width IN (58, 80))',
+        print_scale: 'INTEGER NOT NULL DEFAULT 100 CHECK (print_scale BETWEEN 50 AND 300)'
+      }
     };
     for (const [table, columns] of Object.entries(migrations)) {
       const existing = await new Promise((resolve, reject) => {

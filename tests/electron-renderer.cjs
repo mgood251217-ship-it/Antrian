@@ -25,7 +25,7 @@ app.whenReady().then(async () => {
   try {
     const base = process.env.ANTRIAN_RENDERER_BASE_URL || pathToFileURL(path.resolve(__dirname, '../dist/index.html')).href;
     win = new BrowserWindow({ show: false, width: 320, height: 500, backgroundColor: '#ffffff', webPreferences: { backgroundThrottling: false } });
-    const query = new URLSearchParams({ toko: 'Maxprint', nomor: 'A 123', nama: 'Customer Service', waktu: '27/11/2026, 16.30', logo: `http://127.0.0.1:${assets.address().port}/logo.webp` }).toString();
+    const query = new URLSearchParams({ toko: 'Maxprint', nomor: 'A 123', nama: 'Customer Service', waktu: '27/11/2026, 16.30', paper_width: '80', logo: `http://127.0.0.1:${assets.address().port}/logo.webp` }).toString();
     await win.loadURL(`${base}#/cetak?${query}`);
     await win.webContents.executeJavaScript(`(${waitForPrintContent.toString()})(${JSON.stringify(query)})`);
     win.webContents.debugger.attach('1.3');
@@ -34,11 +34,13 @@ app.whenReady().then(async () => {
       scheme: getComputedStyle(document.documentElement).colorScheme,
       backgrounds: [document.documentElement, document.body, document.getElementById('root'), document.querySelector('.ticket-wrapper')].map(el => ({ color: getComputedStyle(el).backgroundColor, image: getComputedStyle(el).backgroundImage })),
       number: document.querySelector('h1').textContent,
+      ticketWidthMm: document.querySelector('.ticket-wrapper').getBoundingClientRect().width * 25.4 / 96,
       logoLoaded: document.querySelector('img').naturalWidth > 0,
       textColor: getComputedStyle(document.querySelector('.ticket-wrapper p')).color
     })`);
     assert.match(styles.scheme, /light/);
     assert.equal(styles.number, 'A 123');
+    assert.ok(Math.abs(styles.ticketWidthMm - 80) < 0.1, JSON.stringify(styles));
     assert.equal(styles.logoLoaded, true);
     assert.equal(styles.textColor, 'rgb(0, 0, 0)');
     for (const background of styles.backgrounds) {
@@ -56,7 +58,7 @@ app.whenReady().then(async () => {
     const bounds = await win.webContents.executeJavaScript(`({ ticket: document.querySelector('.ticket-wrapper').getBoundingClientRect().width, viewport: innerWidth })`);
     assert.ok(bounds.ticket <= bounds.viewport, JSON.stringify(bounds));
 
-    const secondQuery = new URLSearchParams({ nomor: 'B 456', nama: 'Teller' }).toString();
+    const secondQuery = new URLSearchParams({ toko: 'Maxprint Caheum', nomor: 'B 456', nama: 'Customer Service', paper_width: '58', print_scale: '150' }).toString();
     await win.webContents.executeJavaScript(`window.location.hash = ${JSON.stringify(`/cetak?${secondQuery}`)}`);
     await win.webContents.executeJavaScript(`(${waitForPrintContent.toString()})(${JSON.stringify(secondQuery)})`);
     assert.equal(await win.webContents.executeJavaScript(`document.querySelector('h1').textContent`), 'B 456');
@@ -67,20 +69,34 @@ app.whenReady().then(async () => {
       constructor(options) {
         super(options);
         this.webContents.getPrintersAsync = async () => [{ name: 'Test Thermal', isDefault: true }];
-        this.webContents.print = async (options, callback) => {
+        this.webContents._print = async (options, callback) => {
           try {
             const number = await this.webContents.executeJavaScript(`document.querySelector('h1').textContent`);
+            const pdf = await this.webContents.printToPDF({
+              pageSize: {
+                width: options.mediaSize.width_microns / 25400,
+                height: options.mediaSize.height_microns / 25400
+              },
+              scale: options.scaleFactor / 100,
+              margins: { top: 0, bottom: 0, left: 0, right: 0 },
+              printBackground: options.printBackground,
+              preferCSSPageSize: true
+            });
+            fs.writeFileSync(path.join(testDir, `ticket-${printed.length + 1}.pdf`), pdf);
             printed.push({ number, options });
             callback(true);
           } catch (error) { callback(false, error.message); }
         };
       }
     }
-    const printer = createTicketPrinter({ BrowserWindow: TestWindow, getAppBaseUrl: () => base });
+    const printer = createTicketPrinter({ BrowserWindow: TestWindow, getAppBaseUrl: () => base, getPrinterDpi: async () => ({ horizontal: 203, vertical: 203 }) });
     try {
-      await Promise.all([printer.print(`${base}#/cetak?${query}`), printer.print(`${base}#/cetak?${secondQuery}`)]);
-      assert.deepEqual(printed.map(job => job.number), ['A 123', 'B 456']);
+      await Promise.all([printer.print(`${base}#/cetak?${query}`), printer.print(`${base}#/cetak?${secondQuery}`), printer.print(`${base}#/cetak?${query}&print_scale=200`)]);
+      assert.deepEqual(printed.map(job => job.number), ['A 123', 'B 456', 'A 123']);
       assert.ok(printed.every(job => job.options.printBackground === false));
+      assert.deepEqual(printed.map(job => job.options.mediaSize.width_microns), [80000, 58000, 80000]);
+      assert.deepEqual(printed.map(job => job.options.scaleFactor), [100, 150, 200]);
+      assert.ok(printed.every(job => job.options.dpi.horizontal === 203 && job.options.dpi.vertical === 203));
     } finally { printer.close(); }
 
     // Test the kiosk's failure/retry UI against fixtures, with network access blocked.
@@ -88,6 +104,8 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`
       window.__allocations = 0;
       window.__printCalls = [];
+      window.__allowShopSettings = false;
+      window.__settingsWaiters = [];
       window.electronAPI = { printUrl: async url => {
         window.__printCalls.push(url);
         if (window.__printCalls.length === 1) throw new Error('Printer offline');
@@ -95,7 +113,10 @@ app.whenReady().then(async () => {
       window.fetch = async url => ({ json: async () => {
         const route = new URL(url).pathname;
         if (route === '/api/jenis_antrian') return { success: true, data: [{ id: 1, nama: 'Teller', kode_huruf: 'A', shortcut: '1' }] };
-        if (route === '/api/pengaturan_toko') return { success: true, data: { nama_toko: 'Test', print_mode: 'langsung' } };
+        if (route === '/api/pengaturan_toko') {
+          if (!window.__allowShopSettings) await new Promise(resolve => window.__settingsWaiters.push(resolve));
+          return { success: true, data: { nama_toko: 'Test', print_mode: 'langsung', paper_width: 58, print_scale: 150 } };
+        }
         if (route === '/api/cetak_antrian') { window.__allocations++; return { success: true, kode_huruf: 'A', nomor: '001', nama: 'Teller' }; }
         return { success: true, data: [] };
       }});
@@ -112,7 +133,12 @@ app.whenReady().then(async () => {
         check();
       })`);
     };
-    await waitUntil(`document.querySelector('[aria-label="Cetak antrian Teller"]')`);
+    await waitUntil(`document.querySelector('[aria-label="Cetak antrian Teller"]') && window.__settingsWaiters.length > 0`);
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelector('[aria-label="Cetak antrian Teller"]').disabled`), true);
+    await win.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))`);
+    assert.equal(await win.webContents.executeJavaScript(`window.__allocations`), 0);
+    await win.webContents.executeJavaScript(`window.__allowShopSettings = true; window.__settingsWaiters.forEach(resolve => resolve())`);
+    await waitUntil(`!document.querySelector('[aria-label="Cetak antrian Teller"]').disabled`);
     await win.webContents.executeJavaScript(`document.querySelector('[aria-label="Cetak antrian Teller"]').click()`);
     await waitUntil(`document.querySelector('[role="alert"]')`);
     await win.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))`);
@@ -123,6 +149,8 @@ app.whenReady().then(async () => {
     const retried = await win.webContents.executeJavaScript(`window.__printCalls`);
     assert.equal(retried.length, 2);
     assert.equal(retried[0], retried[1]);
+    assert.equal(new URLSearchParams(new URL(retried[0]).hash.split('?')[1]).get('paper_width'), '58');
+    assert.equal(new URLSearchParams(new URL(retried[0]).hash.split('?')[1]).get('print_scale'), '150');
 
     // Test the actual browser iframe path while replacing only the OS print call.
     await new Promise(resolve => setTimeout(resolve, 1300));
@@ -134,7 +162,8 @@ app.whenReady().then(async () => {
         const element = originalCreateElement(...args);
         if (args[0] === 'iframe') element.addEventListener('load', () => {
           element.contentWindow.print = () => {
-            window.__browserPrintCalls.push({ hash: element.contentWindow.location.hash, number: element.contentDocument.querySelector('h1').textContent });
+            const ticket = element.contentDocument.querySelector('.ticket-wrapper');
+            window.__browserPrintCalls.push({ hash: element.contentWindow.location.hash, number: element.contentDocument.querySelector('h1').textContent, zoom: element.contentWindow.getComputedStyle(ticket).zoom, width: ticket.getBoundingClientRect().width, viewport: element.contentWindow.innerWidth });
             element.contentWindow.dispatchEvent(new Event('afterprint'));
           };
         });
@@ -146,9 +175,71 @@ app.whenReady().then(async () => {
     const browserPrint = await win.webContents.executeJavaScript(`window.__browserPrintCalls[0]`);
     assert.match(browserPrint.hash, /^#\/cetak\?/);
     assert.equal(browserPrint.number, 'A 001');
+    assert.equal(new URLSearchParams(browserPrint.hash.split('?')[1]).get('paper_width'), '58');
+    assert.equal(browserPrint.zoom, '1.5');
+    assert.ok(browserPrint.width <= browserPrint.viewport + 1, JSON.stringify(browserPrint));
     assert.equal(await win.webContents.executeJavaScript(`window.__allocations`), 2);
 
-    console.log(JSON.stringify({ success: true, styles, narrowPaper: bounds, retryPreservesTicket: true, browserFallback: browserPrint, darkPixelRatio: dark / (pixels.length / 4), screenshot: path.join(testDir, 'ticket.png') }));
+    // Exercise the settings form and its saved value after leaving/reopening it.
+    await win.webContents.executeJavaScript(`
+      window.__shop = { nama_toko: 'Toko Uji', running_text: 'Selamat datang', print_mode: 'langsung', paper_width: 80, print_scale: 100 };
+      window.__savedWidths = [];
+      window.__savedScales = [];
+      window.__alerts = [];
+      window.alert = message => window.__alerts.push(message);
+      window.fetch = async (url, options = {}) => ({ ok: true, json: async () => {
+        const route = new URL(url).pathname;
+        if (route === '/api/pengaturan_toko') {
+          if (options.method === 'POST') {
+            window.__shop = { ...window.__shop, ...Object.fromEntries(options.body.entries()), paper_width: Number(options.body.get('paper_width')), print_scale: Number(options.body.get('print_scale')) };
+            window.__savedWidths.push(window.__shop.paper_width);
+            window.__savedScales.push(window.__shop.print_scale);
+            return { success: true, paper_width: window.__shop.paper_width };
+          }
+          return { success: true, data: window.__shop };
+        }
+        if (route === '/api/jenis_antrian') return { success: true, data: [{ id: 1, nama: 'Teller', kode_huruf: 'A', shortcut: '1' }] };
+        if (route === '/api/pengaturan_tema') return { success: true, data: null };
+        if (route === '/api/laporan/harian') return { success: true, ringkasan: {}, per_jenis: [], per_loket: [] };
+        if (route === '/api/server-info') return { success: true, ip: 'localhost' };
+        if (route === '/api/cetak_antrian') return { success: true, kode_huruf: 'A', nomor: '003', nama: 'Teller' };
+        return { success: true, data: [] };
+      }});
+      location.hash = '/pengaturan';
+    `);
+    await waitUntil(`document.querySelector('select[name="paper_width"]')?.value === '80' && document.querySelector('input[placeholder="Nama Toko"]')?.value === 'Toko Uji'`);
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelector('input[name="print_scale"]').value`), '100');
+    for (const [index, [width, scale]] of [[58, 125], [80, 300], [58, 150]].entries()) {
+      await win.webContents.executeJavaScript(`{
+        const selector = document.querySelector('select[name="paper_width"]');
+        selector.value = ${JSON.stringify(String(width))};
+        selector.dispatchEvent(new Event('change', { bubbles: true }));
+        const scaleInput = document.querySelector('input[name="print_scale"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(scaleInput, ${JSON.stringify(String(scale))});
+        scaleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }`);
+      await win.webContents.executeJavaScript(`document.querySelector('select[name="paper_width"]').closest('form').requestSubmit()`);
+      await waitUntil(`window.__savedWidths.length === ${index + 1} && window.__alerts.length === ${index + 1}`);
+      await win.webContents.executeJavaScript(`location.hash = '/cetak?nomor=TEST'`);
+      await waitUntil(`document.querySelector('.ticket-wrapper')`);
+      await win.webContents.executeJavaScript(`location.hash = '/pengaturan'`);
+      await waitUntil(`document.querySelector('select[name="paper_width"]')?.value === ${JSON.stringify(String(width))} && document.querySelector('input[placeholder="Nama Toko"]')?.value === 'Toko Uji'`);
+      assert.equal(await win.webContents.executeJavaScript(`document.querySelector('input[name="print_scale"]').value`), String(scale));
+    }
+    assert.deepEqual(await win.webContents.executeJavaScript(`window.__savedWidths`), [58, 80, 58]);
+    assert.deepEqual(await win.webContents.executeJavaScript(`window.__savedScales`), [125, 300, 150]);
+    await win.webContents.executeJavaScript(`
+      window.electronAPI = { printUrl: async url => { window.__configuredPrintUrl = url; return { success: true }; } };
+      location.hash = '/display';
+    `);
+    await waitUntil(`document.querySelector('[aria-label="Cetak antrian Teller"]')`);
+    await win.webContents.executeJavaScript(`document.querySelector('[aria-label="Cetak antrian Teller"]').click()`);
+    await waitUntil(`window.__configuredPrintUrl`);
+    const configuredPrint = await win.webContents.executeJavaScript(`window.__configuredPrintUrl`);
+    assert.equal(new URLSearchParams(new URL(configuredPrint).hash.split('?')[1]).get('paper_width'), '58');
+    assert.equal(new URLSearchParams(new URL(configuredPrint).hash.split('?')[1]).get('print_scale'), '150');
+
+    console.log(JSON.stringify({ success: true, styles, narrowPaper: bounds, retryPreservesTicket: true, browserFallback: browserPrint, settingsFormWidths: [58, 80, 58], printWidths: printed.map(job => job.options.mediaSize.width_microns), darkPixelRatio: dark / (pixels.length / 4), screenshot: path.join(testDir, 'ticket.png'), printPdfs: [path.join(testDir, 'ticket-1.pdf'), path.join(testDir, 'ticket-2.pdf')] }));
     app.exit(0);
   } catch (error) {
     console.error(error);

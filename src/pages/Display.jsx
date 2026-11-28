@@ -151,7 +151,8 @@ export default function Display() {
   const [displayState, setDisplayState] = useState({ loketA: '-', currentLoket: '-', lokets: [] })
   const [now, setNow] = useState(new Date())
   const [jenisAntrian, setJenisAntrian] = useState([])
-  const [toko, setToko] = useState({ nama_toko: 'NAMA TOKO', logo_toko: '', running_text: 'Selamat datang', print_mode: 'langsung', video_url: '' })
+  const [toko, setToko] = useState({ nama_toko: 'NAMA TOKO', logo_toko: '', running_text: 'Selamat datang', print_mode: 'langsung', video_url: '', paper_width: 80, print_scale: 100 })
+  const [tokoReady, setTokoReady] = useState(false)
   const [loadingId, setLoadingId] = useState(null)
   const [ticketData, setTicketData] = useState(null)
   const [showPreview, setShowPreview] = useState(false)
@@ -186,8 +187,11 @@ export default function Display() {
           logo_toko: result.data.logo_toko || '',
           running_text: result.data.running_text || 'Selamat datang',
           print_mode: result.data.print_mode || 'langsung',
+          paper_width: Number(result.data.paper_width) === 58 ? 58 : 80,
+          print_scale: result.data.print_scale ?? 100,
           video_url: result.data.video_url || ''
         })
+        setTokoReady(true)
       }
     } catch (error) {
       console.error(error)
@@ -265,7 +269,7 @@ export default function Display() {
   }, [fetchStateRecovery, jenisAntrian]);
 
   const handleAmbilAntrian = useCallback(async (id) => {
-    if (printLockRef.current || showPreview) return
+    if (!tokoReady || printLockRef.current || showPreview) return
     printLockRef.current = true
     setPrintError('')
     setLoadingId(id)
@@ -321,7 +325,7 @@ export default function Display() {
       releaseLockNow()
       window.alert('Gagal mengambil nomor antrian. Periksa koneksi ke server.')
     }
-  }, [toko, showPreview])
+  }, [toko, tokoReady, showPreview])
 
   const handleKonfirmasiCetak = async () => {
     if (printLockRef.current) return
@@ -366,8 +370,11 @@ export default function Display() {
         logo_toko: data.logo_toko || '',
         running_text: data.running_text || 'Selamat datang',
         print_mode: data.print_mode || 'langsung',
+        paper_width: Number(data.paper_width) === 58 ? 58 : 80,
+        print_scale: data.print_scale ?? 100,
         video_url: data.video_url || ''
       })
+      setTokoReady(true)
     })
     socket.on('update_counts', (counts) => {
       setAntrianCounts(prev => (counts || []).map(item => {
@@ -574,11 +581,11 @@ export default function Display() {
                   <button
                     type="button"
                     onClick={() => handleAmbilAntrian(item.id)}
-                    disabled={loadingId !== null || isConfirmPrinting}
+                    disabled={!tokoReady || loadingId !== null || isConfirmPrinting}
                     aria-label={`Cetak antrian ${item.nama}`}
-                    style={{ flexShrink: 0, padding: '8px 9px', border: '1px solid var(--primary)', borderRadius: '6px', backgroundColor: 'var(--primary)', color: '#fff', cursor: (loadingId !== null || isConfirmPrinting) ? 'wait' : 'pointer', fontSize: '12px', fontWeight: 700, whiteSpace: 'nowrap', opacity: (loadingId !== null || isConfirmPrinting) ? 0.6 : 1 }}
+                    style={{ flexShrink: 0, padding: '8px 9px', border: '1px solid var(--primary)', borderRadius: '6px', backgroundColor: 'var(--primary)', color: '#fff', cursor: (!tokoReady || loadingId !== null || isConfirmPrinting) ? 'wait' : 'pointer', fontSize: '12px', fontWeight: 700, whiteSpace: 'nowrap', opacity: (!tokoReady || loadingId !== null || isConfirmPrinting) ? 0.6 : 1 }}
                   >
-                    {loadingId === item.id ? 'Mencetak...' : 'Cetak'}
+                    {!tokoReady ? 'Memuat...' : loadingId === item.id ? 'Mencetak...' : 'Cetak'}
                   </button>
                 </div>
               ))}

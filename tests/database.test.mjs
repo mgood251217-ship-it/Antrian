@@ -28,6 +28,8 @@ test('fresh database has all default counters and queue types when initDB resolv
     assert.equal((await all(db, 'SELECT id FROM users')).length, 4)
     assert.equal((await all(db, 'SELECT id FROM jenis_antrian')).length, 2)
     assert.equal((await all(db, 'SELECT print_mode FROM pengaturan_toko'))[0].print_mode, 'langsung')
+    assert.equal((await all(db, 'SELECT paper_width FROM pengaturan_toko'))[0].paper_width, 80)
+    assert.equal((await all(db, 'SELECT print_scale FROM pengaturan_toko'))[0].print_scale, 100)
   } finally { await close(db) }
 })
 
@@ -54,6 +56,9 @@ test('old database receives required columns and preserves existing records on r
       assert.equal(shop.nama_toko, 'Toko Lama')
       assert.equal(shop.logo_toko, '/uploads/lama.png')
       assert.equal(shop.print_mode, 'langsung')
+      assert.equal(shop.paper_width, attempt === 0 ? 80 : 58)
+      assert.equal(shop.print_scale, attempt === 0 ? 100 : 150)
+      if (attempt === 0) await new Promise((resolve, reject) => db.run('UPDATE pengaturan_toko SET paper_width = 58, print_scale = 150 WHERE id = 1', error => error ? reject(error) : resolve()))
       const tickets = await all(db, 'SELECT * FROM antrian')
       assert.equal(tickets.length, 1)
       assert.equal(tickets[0].nomor, '037')

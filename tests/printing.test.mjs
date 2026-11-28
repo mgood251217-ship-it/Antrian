@@ -6,7 +6,7 @@ import { waitForPrintContent } from '../src/services/print-content.js'
 
 const { createTicketPrinter } = ticketPrinting
 
-function fakePrinter({ failFirst = false, hangFirst = false, printers = [{ name: 'Thermal', isDefault: true }], printTimeoutMs } = {}) {
+function fakePrinter({ failFirst = false, hangFirst = false, printers = [{ name: 'Thermal', isDefault: true }], printTimeoutMs, getPrinterDpi = async () => ({ horizontal: 203, vertical: 203 }) } = {}) {
   const calls = []
   const windows = []
   class BrowserWindow {
@@ -30,10 +30,11 @@ function fakePrinter({ failFirst = false, hangFirst = false, printers = [{ name:
       }
     }
     async loadURL(url) { this.url = url; calls.push({ kind: 'load', url }) }
+    setContentSize(width, height) { calls.push({ kind: 'resize', width, height }) }
     isDestroyed() { return this.destroyed }
     destroy() { this.destroyed = true }
   }
-  return { calls, windows, printer: createTicketPrinter({ BrowserWindow, getAppBaseUrl: () => 'file:///app/dist/index.html', printTimeoutMs }) }
+  return { calls, windows, printer: createTicketPrinter({ BrowserWindow, getAppBaseUrl: () => 'file:///app/dist/index.html', printTimeoutMs, getPrinterDpi }) }
 }
 
 test('ticket links use HashRouter from bare URLs, display routes and packaged files', () => {
@@ -43,8 +44,49 @@ test('ticket links use HashRouter from bare URLs, display routes and packaged fi
     const query = new URLSearchParams(result.hash.split('?')[1])
     assert.equal(query.get('nomor'), 'A 001')
     assert.equal(query.get('nama'), 'CS & Kasir')
+    assert.equal(query.get('paper_width'), '80')
     assert.equal(query.get('logo'), 'http://localhost:3000/uploads/logo.webp')
   }
+})
+
+test('saved paper width is included in ticket URLs, with 80 mm as the legacy default', () => {
+  for (const paper_width of [58, '58', 80, '80', undefined, 'invalid']) {
+    const url = buildTicketUrl({ nomor: 'A 001' }, { paper_width }, 'file:///app/index.html')
+    const query = new URLSearchParams(new URL(url).hash.split('?')[1])
+    assert.equal(query.get('paper_width'), Number(paper_width) === 58 ? '58' : '80')
+  }
+})
+
+test('switching between 80 and 58 mm keeps the renderer and printer page at the same width', async () => {
+  const { printer, calls, windows } = fakePrinter()
+  await Promise.all([80, 58, 80].map((width, i) => printer.print(`http://localhost/#/cetak?nomor=A+00${i}&paper_width=${width}`)))
+  assert.equal(windows.length, 1)
+  assert.deepEqual(calls.filter(call => call.kind === 'print').map(call => call.options.pageSize.width), [80000, 58000, 80000])
+  assert.deepEqual(calls.filter(call => call.kind === 'resize').map(call => call.width), [220, 303])
+  assert.ok(calls.filter(call => call.kind === 'print').every(call => call.options.scaleFactor === 100))
+  printer.close()
+})
+
+test('manual scale is carried from saved settings to each printer job, independently of paper width', async () => {
+  const { printer, calls } = fakePrinter()
+  for (const width of [58, 80]) {
+    for (const scale of [50, '125', 150, 200, 300, undefined, 0, 301, 150.5, 'invalid']) {
+      const expected = [50, '125', 150, 200, 300].includes(scale) ? Number(scale) : 100
+      const url = buildTicketUrl({ nomor: 'A 001' }, { paper_width: width, print_scale: scale }, 'file:///app/index.html')
+      assert.equal(new URLSearchParams(new URL(url).hash.split('?')[1]).get('print_scale'), String(expected))
+      await printer.print(url)
+      const job = calls.filter(call => call.kind === 'print').at(-1)
+      assert.equal(job.options.scaleFactor, expected)
+      assert.equal(job.options.pageSize.width, width * 1000)
+      assert.deepEqual(job.options.dpi, { horizontal: 203, vertical: 203 })
+    }
+  }
+  // IPC callers can also supply a malformed or older URL directly.
+  for (const scale of ['49', '301', 'NaN', '150.5', '']) {
+    await printer.print(`file:///app/index.html#/cetak?nomor=A+001&print_scale=${scale}`)
+    assert.equal(calls.filter(call => call.kind === 'print').at(-1).options.scaleFactor, 100)
+  }
+  printer.close()
 })
 
 test('concurrent print requests stay serialized through their print callbacks', async () => {
@@ -57,9 +99,15 @@ test('concurrent print requests stay serialized through their print callbacks', 
   assert.equal(windows.length, 1)
   assert.equal(windows[0].options.focusable, false)
   assert.equal(windows[0].options.skipTaskbar, true)
+  assert.equal(windows[0].options.width, 303)
+  assert.equal(windows[0].options.useContentSize, true)
   for (const call of calls.filter(call => call.kind === 'print')) {
     assert.equal(call.options.printBackground, false)
     assert.equal(call.options.color, false)
+    assert.deepEqual(call.options.dpi, { horizontal: 203, vertical: 203 })
+    assert.deepEqual(call.options.pageSize, { width: 80000, height: 297000 })
+    assert.equal(call.options.scaleFactor, 100)
+    assert.equal(call.options.pagesPerSheet, 1)
     assert.equal(call.options.deviceName, 'Thermal')
     assert.match(call.url, /^file:\/\/\/app\/dist\/index.html#\/cetak/)
   }

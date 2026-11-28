@@ -1,10 +1,14 @@
-function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeoutMs = 30000 }) {
+const { getPrinterDpi: readPrinterDpi } = require('./printer-resolution.cjs')
+
+function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeoutMs = 30000, getPrinterDpi = readPrinterDpi }) {
   let printWindow = null
+  let windowPaperWidth = null
   let queue = Promise.resolve()
 
   function close() {
     if (printWindow && !printWindow.isDestroyed()) printWindow.destroy()
     printWindow = null
+    windowPaperWidth = null
   }
 
   async function printTicket(url) {
@@ -14,10 +18,17 @@ function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeoutMs = 30
       throw new Error('Alamat tiket tidak valid.')
     }
     const expectedQuery = new URLSearchParams(query).toString()
+    const paperWidth = Number(new URLSearchParams(query).get('paper_width')) === 58 ? 58 : 80
+    const requestedScale = Number(new URLSearchParams(query).get('print_scale'))
+    const printScale = Number.isInteger(requestedScale) && requestedScale >= 50 && requestedScale <= 300 ? requestedScale : 100
+    const contentWidth = Math.ceil(paperWidth * 96 / 25.4)
 
     try {
       if (!printWindow || printWindow.isDestroyed()) {
         printWindow = new BrowserWindow({
+          width: contentWidth,
+          height: 600,
+          useContentSize: true,
           show: false,
           focusable: false,
           skipTaskbar: true,
@@ -29,6 +40,10 @@ function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeoutMs = 30
             backgroundThrottling: false
           }
         })
+        windowPaperWidth = paperWidth
+      } else if (windowPaperWidth !== paperWidth) {
+        printWindow.setContentSize(contentWidth, 600)
+        windowPaperWidth = paperWidth
       }
 
       // Always load our own app, never an arbitrary URL supplied by the renderer.
@@ -42,6 +57,7 @@ function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeoutMs = 30
       if (!defaultPrinter) {
         throw new Error('Printer default tidak ditemukan. Atur printer thermal sebagai printer default di Windows.')
       }
+      const dpi = await getPrinterDpi(defaultPrinter)
 
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Printer belum memberi konfirmasi. Periksa antrean cetak Windows sebelum mencetak ulang.')), printTimeoutMs)
@@ -50,6 +66,13 @@ function createTicketPrinter({ BrowserWindow, getAppBaseUrl, printTimeoutMs = 30
             silent: true,
             printBackground: false,
             color: false,
+            // Electron 26 silently falls back to 72 DPI; use the actual device DPI.
+            dpi,
+            // Electron 26 otherwise defaults to A4, which the thermal driver shrinks.
+            pageSize: { width: paperWidth * 1000, height: 297000 },
+            scaleFactor: printScale,
+            pagesPerSheet: 1,
+            landscape: false,
             deviceName: defaultPrinter.name,
             margins: { marginType: 'none' }
           }, (success, reason) => {

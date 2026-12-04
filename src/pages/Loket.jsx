@@ -144,6 +144,8 @@ export default function Loket() {
       socketRef.current = io(socketUrl);
       socketRef.current.on('connect', () => {
         socketRef.current.emit('loket_join', { namaLoket });
+        fetchJenisAntrian();
+        fetchAntrianList();
       });
       socketRef.current.on('update_counts', (counts) => setAntrianCounts(counts || []));
       socketRef.current.on('antrian_list_changed', () => fetchAntrianList());

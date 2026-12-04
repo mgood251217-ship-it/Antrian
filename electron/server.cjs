@@ -54,8 +54,7 @@ function getNetworkIP() {
   return '127.0.0.1';
 }
 
-(async () => {
-  try {
+const ready = (async () => {
     const db = await initDB();
 
     app.use(cors());
@@ -542,7 +541,6 @@ function getNetworkIP() {
         setInterval(resetDisplayUntukHariBaru, 24 * 60 * 60 * 1000);
       }, msUntilMidnight);
     }
-    scheduleResetTengahMalam();
 
     io.on('connection', (socket) => {
       socket.emit('init_data', displayState);
@@ -575,11 +573,26 @@ function getNetworkIP() {
       }
     });
 
-    server.listen(Number(process.env.ANTRIAN_PORT || 3000), () => {
-      console.log(`Server berjalan di http://${getNetworkIP()}:${server.address().port}`);
+    await new Promise((resolve, reject) => {
+      const onError = error => reject(error);
+      server.once('error', onError);
+      server.listen(Number(process.env.ANTRIAN_PORT || 3000), () => {
+        server.removeListener('error', onError);
+        console.log(`Server berjalan di http://${getNetworkIP()}:${server.address().port}`);
+        resolve();
+      });
+    }).catch(async error => {
+      await new Promise(resolve => db.close(resolve));
+      throw error;
     });
-  } catch (error) {
+    scheduleResetTengahMalam();
+})();
+
+module.exports = { ready };
+
+if (require.main === module) {
+  ready.catch(error => {
     console.error('Gagal menjalankan server antrian:', error);
     process.exit(1);
-  }
-})();
+  });
+}

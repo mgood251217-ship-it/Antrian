@@ -359,6 +359,7 @@ export default function Display() {
   useEffect(() => {
     const socket = io(getApiUrl())
     socket.on('connect', () => {
+      fetchJenisAntrian()
       fetchPengaturanToko()
     })
     socket.on('init_data', (state) => setDisplayState(state))
@@ -405,7 +406,7 @@ export default function Display() {
     })
 
     return () => socket.disconnect()
-  }, [fetchPengaturanToko])
+  }, [fetchJenisAntrian, fetchPengaturanToko])
 
   useEffect(() => {
     const interval = setInterval(() => setNow(new Date()), 1000)

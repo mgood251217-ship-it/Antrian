@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'antrian-packaged-print-')));
+process.env.ANTRIAN_PORT = '0';
 app.disableHardwareAcceleration();
 const archive = path.resolve(process.env.ANTRIAN_PACKAGED_ASAR || 'release/win-unpacked/resources/app.asar');
 const mainEntry = path.join(archive, 'electron/main.cjs');
@@ -15,6 +16,13 @@ const printed = [];
 const unhandled = [];
 const expectedErrors = [];
 const originalConsoleError = console.error;
+const originalConsoleLog = console.log;
+let startupPort;
+console.log = (...args) => {
+  const match = String(args[0]).match(/Server berjalan di http:\/\/[^:]+:(\d+)/);
+  if (match) startupPort = Number(match[1]);
+  originalConsoleLog(...args);
+};
 process.on('unhandledRejection', error => { unhandled.push(error); });
 let mainWindow;
 
@@ -29,6 +37,8 @@ app.whenReady().then(async () => {
         constructor(options) {
           super({ ...options, fullscreen: false, show: false });
           if (!mainWindow) {
+            assert.ok(startupPort, 'The actual packaged API must listen before the main window is created');
+            assert.ok(fs.existsSync(path.join(app.getPath('userData'), 'data/antrian.sqlite')));
             mainWindow = this;
             this.webContents.once('did-finish-load', resolve);
           } else {
@@ -52,6 +62,7 @@ app.whenReady().then(async () => {
       }
       const appFacade = {
         isPackaged: true,
+        requestSingleInstanceLock: () => true,
         getPath: app.getPath.bind(app),
         whenReady: app.whenReady.bind(app),
         setLoginItemSettings() {},
@@ -66,7 +77,6 @@ app.whenReady().then(async () => {
         }
         if (parent?.filename === mainEntry) {
           if (request === 'electron') return { ...electron, app: appFacade, BrowserWindow: TestWindow };
-          if (request === './server.cjs') return {};
         }
         return originalLoad.call(this, request, parent, isMain);
       };
@@ -77,6 +87,8 @@ app.whenReady().then(async () => {
       mainLoaded,
       new Promise((resolve, reject) => setTimeout(() => reject(new Error('Packaged main window failed to load')), 10000))
     ]);
+    const health = await (await fetch(`http://127.0.0.1:${startupPort}/api/server-info`)).json();
+    assert.equal(health.success, true);
     console.error = (...args) => {
       if (args[0] === 'Gagal mencetak tiket:' && args[1]?.message === 'Alamat tiket tidak valid.') {
         expectedErrors.push(args[1]);

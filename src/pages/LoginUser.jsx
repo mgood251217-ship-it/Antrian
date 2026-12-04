@@ -5,12 +5,14 @@ import Card from '../components/Card/Card'
 import Input from '../components/Input/Input'
 import Section from '../components/Section/Section'
 import { setSession, getSession } from '../services/session'
+import { loginToServer } from '../services/server-connection'
 
 export default function LoginUser() {
   const [ip, setIp] = useState('localhost')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -22,25 +24,25 @@ export default function LoginUser() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (isSubmitting) return
     setError('')
+    setIsSubmitting(true)
 
     try {
-      const baseURL = `http://${ip}:3000`
-      const res = await fetch(`${baseURL}/api/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-      })
-      const data = await res.json()
+      const serverIp = ip.trim()
+      const baseURL = `http://${serverIp}:3000`
+      const data = await loginToServer(baseURL, { username, password })
       
       if (data.success && data.role === 'user') {
-        setSession({ name: data.name, ip: ip })
+        setSession({ name: data.name, ip: serverIp })
         navigate('/loket')
       } else {
         setError('Kredensial user tidak valid.')
       }
-    } catch (err) {
-      setError('Gagal terhubung ke server.')
+    } catch (error) {
+      setError(error.message)
+    } finally {
+      setIsSubmitting(false)
     }
   }
 
@@ -58,7 +60,7 @@ export default function LoginUser() {
             <Input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="IP Server" required />
             <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" required />
             <Input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="Password" required />
-            <Button type="submit">Masuk</Button>
+            <Button type="submit" disabled={isSubmitting}>{isSubmitting ? 'Menghubungkan...' : 'Masuk'}</Button>
           </form>
           {error && <p className="error">{error}</p>}
         </Card>

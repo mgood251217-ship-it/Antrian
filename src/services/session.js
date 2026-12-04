@@ -1,4 +1,5 @@
 export const setSession = (data) => {
+  clearServerSession()
   localStorage.setItem('loketName', data.name)
   localStorage.setItem('serverIP', data.ip)
   localStorage.setItem('session_token', data.token || 'active')
@@ -22,6 +23,7 @@ export const clearSession = () => {
 }
 
 export const setServerSession = (data) => {
+  clearSession()
   localStorage.setItem('server_role', data.role)
   localStorage.setItem('server_session_token', data.token || 'active')
 }

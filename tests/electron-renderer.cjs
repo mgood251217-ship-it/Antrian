@@ -239,6 +239,59 @@ app.whenReady().then(async () => {
     assert.equal(new URLSearchParams(new URL(configuredPrint).hash.split('?')[1]).get('paper_width'), '58');
     assert.equal(new URLSearchParams(new URL(configuredPrint).hash.split('?')[1]).get('print_scale'), '150');
 
+    // Login must wait for network readiness, keep one POST in flight and ignore
+    // an old operator address when entering server mode.
+    win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'ws://*/*'] }, (details, callback) => callback({ cancel: true }));
+    await win.webContents.executeJavaScript(`
+      localStorage.clear();
+      localStorage.setItem('serverIP', '192.0.2.123');
+      window.__previousFetch = window.fetch;
+      window.__loginPosts = [];
+      window.__healthWaiters = [];
+      window.__networkReady = false;
+      window.__loginRole = null;
+      window.fetch = async (url, options = {}) => {
+        const route = new URL(url).pathname;
+        if (route === '/api/server-info') {
+          if (!window.__networkReady) await new Promise(resolve => window.__healthWaiters.push(resolve));
+          return { ok: true, json: async () => ({ success: true, ip: '127.0.0.1' }) };
+        }
+        if (route === '/api/login') {
+          window.__loginPosts.push(url);
+          return { ok: true, json: async () => window.__loginRole ? { success: true, role: window.__loginRole, name: '1' } : { success: false } };
+        }
+        return window.__previousFetch(url, options);
+      };
+      location.hash = '/login-server';
+    `);
+    await waitUntil(`document.body.textContent.includes('Login Server') && document.querySelector('input[placeholder="Username"]')`);
+    const fillLogin = async ip => win.webContents.executeJavaScript(`{
+      const fields = { Username: 'test', Password: 'test', ...${JSON.stringify(ip ? { 'IP Server': ip } : {})} };
+      for (const [placeholder, value] of Object.entries(fields)) {
+        const input = document.querySelector('input[placeholder="' + placeholder + '"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }`);
+    await fillLogin();
+    await win.webContents.executeJavaScript(`document.querySelector('form').requestSubmit()`);
+    await waitUntil(`window.__healthWaiters.length > 0`);
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelector('button[type="submit"]').disabled`), true);
+    assert.equal(await win.webContents.executeJavaScript(`window.__loginPosts.length`), 0);
+    await win.webContents.executeJavaScript(`document.querySelector('form').requestSubmit(); window.__networkReady = true; window.__healthWaiters.forEach(resolve => resolve())`);
+    await waitUntil(`document.body.textContent.includes('Kredensial server tidak valid.')`);
+    assert.deepEqual(await win.webContents.executeJavaScript(`window.__loginPosts`), ['http://localhost:3000/api/login']);
+    await win.webContents.executeJavaScript(`window.__loginRole = 'server'; document.querySelector('form').requestSubmit()`);
+    await waitUntil(`location.hash === '#/display'`);
+    assert.equal(await win.webContents.executeJavaScript(`localStorage.getItem('serverIP')`), null);
+    await win.webContents.executeJavaScript(`localStorage.clear(); window.__loginRole = 'user'; location.hash = '/login-user'`);
+    await waitUntil(`document.querySelector('input[placeholder="IP Server"]')`);
+    await fillLogin(' 192.0.2.10 ');
+    await win.webContents.executeJavaScript(`document.querySelector('form').requestSubmit()`);
+    await waitUntil(`location.hash === '#/loket'`);
+    assert.equal(await win.webContents.executeJavaScript(`localStorage.getItem('serverIP')`), '192.0.2.10');
+    assert.equal(await win.webContents.executeJavaScript(`window.__loginPosts.at(-1)`), 'http://192.0.2.10:3000/api/login');
+
     console.log(JSON.stringify({ success: true, styles, narrowPaper: bounds, retryPreservesTicket: true, browserFallback: browserPrint, settingsFormWidths: [58, 80, 58], printWidths: printed.map(job => job.options.mediaSize.width_microns), darkPixelRatio: dark / (pixels.length / 4), screenshot: path.join(testDir, 'ticket.png'), printPdfs: [path.join(testDir, 'ticket-1.pdf'), path.join(testDir, 'ticket-2.pdf')] }));
     app.exit(0);
   } catch (error) {

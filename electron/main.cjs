@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme, dialog } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { prepareWindowPresentation } = require('./window-presentation.cjs');
@@ -7,8 +7,6 @@ const { createTicketPrinter } = require('./ticket-printer.cjs');
 process.env.ANTRIAN_DATA_DIR = app.getPath('userData');
 
 nativeTheme.themeSource = 'light';
-
-require('./server.cjs');
 
 let mainWindow;
 const ticketPrinter = createTicketPrinter({ BrowserWindow, getAppBaseUrl });
@@ -85,7 +83,23 @@ ipcMain.handle('print-url', async (event, url) => {
   }
 });
 
-app.whenReady().then(() => {
+async function startApplication() {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
+
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
+  // Do not render pages that fetch the API while SQLite is still initializing.
+  const { ready } = require('./server.cjs');
+  await Promise.all([app.whenReady(), ready]);
+
   if (app.isPackaged) {
     app.setLoginItemSettings({
       openAtLogin: true,
@@ -100,6 +114,16 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+}
+
+startApplication().catch(async (error) => {
+  console.error('Gagal menyiapkan aplikasi antrian:', error);
+  await app.whenReady();
+  const cause = error.code === 'EADDRINUSE'
+    ? 'Port 3000 sedang dipakai aplikasi lain. Tutup aplikasi yang memakai port tersebut lalu buka Antrian kembali.'
+    : error.message;
+  dialog.showErrorBox('Server Antrian gagal dijalankan', `${cause}\n\nDatabase: ${path.join(process.env.ANTRIAN_DATA_DIR, 'data/antrian.sqlite')}`);
+  app.quit();
 });
 
 app.on('window-all-closed', () => {
